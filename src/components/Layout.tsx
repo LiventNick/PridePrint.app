@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard } from 'lucide-react';
+import { LayoutDashboard, Loader2 } from 'lucide-react';
 import LegalModal from './LegalModal';
 
 export default function Layout() {
@@ -33,7 +33,15 @@ export default function Layout() {
         </div>
       </nav>
       <main className="layout-main">
-        <Outlet />
+        <Suspense
+          fallback={
+            <div className="page-loading">
+              <Loader2 className="spinning-icon" size={40} />
+            </div>
+          }
+        >
+          <Outlet />
+        </Suspense>
       </main>
       <footer className="app-footer">
         <div className="footer-content">
@@ -51,11 +59,12 @@ export default function Layout() {
         </div>
       </footer>
       
-      <LegalModal 
-        isOpen={showLegalModal} 
-        onClose={() => setShowLegalModal(false)} 
-        defaultTab={legalTab} 
-      />
+      {showLegalModal && (
+        <LegalModal
+          onClose={() => setShowLegalModal(false)}
+          defaultTab={legalTab}
+        />
+      )}
     </div>
   );
 }

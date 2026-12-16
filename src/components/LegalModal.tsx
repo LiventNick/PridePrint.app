@@ -1,32 +1,22 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { X, Shield, FileText } from 'lucide-react';
 
+// The parent mounts this only while the modal is open, so state starts fresh
+// (correct tab, not closing) every time it opens.
 interface LegalModalProps {
-  isOpen: boolean;
   onClose: () => void;
   defaultTab?: 'tos' | 'privacy';
 }
 
-export default function LegalModal({ isOpen, onClose, defaultTab = 'tos' }: LegalModalProps) {
+export default function LegalModal({ onClose, defaultTab = 'tos' }: LegalModalProps) {
   const [activeTab, setActiveTab] = useState<'tos' | 'privacy'>(defaultTab);
   const [isClosing, setIsClosing] = useState(false);
 
-  useEffect(() => {
-    if (isOpen) {
-      setActiveTab(defaultTab);
-      setIsClosing(false);
-    }
-  }, [isOpen, defaultTab]);
-
   const handleClose = () => {
+    if (isClosing) return;
     setIsClosing(true);
-    setTimeout(() => {
-      onClose();
-      setIsClosing(false);
-    }, 200); // match animation duration
+    setTimeout(onClose, 200); // match animation duration
   };
-
-  if (!isOpen && !isClosing) return null;
 
   return (
     <div 

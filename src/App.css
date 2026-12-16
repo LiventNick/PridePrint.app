@@ -720,6 +720,235 @@
   color: white;
 }
 
+.settings-hint {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.settings-hint.warning {
+  color: var(--danger-color);
+}
+
+.color-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.color-row input[type="color"] {
+  width: 3rem;
+  height: 2.25rem;
+  padding: 0.15rem;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.55rem 1rem;
+  background: rgba(139, 92, 246, 0.15);
+  color: #fff;
+  border: 1px solid rgba(139, 92, 246, 0.35);
+  border-radius: 8px;
+  font-size: 0.9rem;
+  font-weight: 500;
+  transition: all 0.2s ease;
+}
+
+.secondary-btn:hover {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+}
+
+/* Button Printer: design template */
+.template-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 1rem;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+}
+
+.template-box strong {
+  font-size: 0.95rem;
+  color: #fff;
+}
+
+.template-box p {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.template-buttons {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.template-buttons .secondary-btn {
+  flex: 1;
+}
+
+/* Button Printer: image list items with per-image controls */
+.file-item.button-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.5rem;
+}
+
+.button-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.button-item-thumb {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.low-quality-icon {
+  color: var(--danger-color);
+  display: flex;
+  align-items: center;
+  cursor: help;
+  flex-shrink: 0;
+}
+
+.item-actions {
+  display: flex;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.button-item-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-left: 1.6rem;
+}
+
+.segmented {
+  display: inline-flex;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 2px;
+}
+
+.segmented button {
+  padding: 0.25rem 0.6rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  background: transparent;
+  border-radius: 6px;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.segmented button:hover {
+  color: #fff;
+}
+
+.segmented button.active {
+  background: var(--accent-color);
+  color: #fff;
+}
+
+.copies-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.copies-control input {
+  width: 3.75rem;
+  padding: 0.25rem 0.4rem;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  color: #fff;
+  font-family: inherit;
+  font-size: 0.85rem;
+  outline: none;
+}
+
+.copies-control input:focus {
+  border-color: var(--accent-color);
+}
+
+/* Button Printer: sheet summary */
+.print-summary {
+  padding: 1rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.summary-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  text-align: center;
+}
+
+.summary-stats div {
+  display: flex;
+  flex-direction: column;
+}
+
+.summary-stats strong {
+  font-size: 1.5rem;
+  color: #fff;
+}
+
+.summary-stats span {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.summary-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.summary-note svg {
+  color: #f59e0b;
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+}
+
+.summary-note strong {
+  color: #fff;
+}
+
+/* Shown while a tool's code is loading */
+.page-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 50vh;
+}
+
 /* Crop Modal Styles */
 .crop-modal-overlay {
   position: fixed;
@@ -784,6 +1013,42 @@
   background: #111;
 }
 
+/* Guides inside the square crop area (which is exactly what gets printed):
+   ::before = cut line (full-bleed art only), ::after = visible front face.
+   --cut-ratio and --face-ratio are set inline by ButtonPrinter. */
+.button-crop-area::after,
+.button-crop-area.show-cut::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.button-crop-area.show-cut::before {
+  width: calc(var(--cut-ratio, 0.9) * 100%);
+  border: 2px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+}
+
+.button-crop-area::after {
+  width: calc(var(--face-ratio, 0.75) * 100%);
+  border: 2px dashed rgba(255, 0, 153, 0.95);
+}
+
+.crop-hint {
+  margin: 0;
+  padding: 0.75rem 1.5rem;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--card-border);
+}
+
 .crop-controls {
   padding: 1rem 1.5rem;
   display: flex;
@@ -801,6 +1066,33 @@
   flex: 1;
   accent-color: var(--accent-color);
   cursor: pointer;
+}
+
+.zoom-percent {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.zoom-percent input {
+  width: 4.5rem;
+  padding: 0.3rem 0.4rem;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  color: #fff;
+  font-family: inherit;
+  font-size: 0.9rem;
+  outline: none;
+}
+
+.crop-presets {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.75rem 1.5rem;
+  border-bottom: 1px solid var(--card-border);
 }
 
 .crop-modal-footer {

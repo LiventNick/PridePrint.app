@@ -10,12 +10,13 @@ import {
   Loader2,
   Plus
 } from 'lucide-react';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, PDFImage, type PDFEmbeddedPage, type PDFPage } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
-// @ts-ignore
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.mjs?url';
-import { useError } from '../contexts/ErrorContext';
+import { useError } from '../contexts/useError';
 import { useLocalStorage } from '../hooks/useLocalStorage';
+import { PAPER_SIZES, getPaper, type PaperSize } from '../lib/paper';
+import { downloadBlob, pdfBlob } from '../lib/download';
 import {
   DndContext,
   closestCenter,
@@ -76,13 +77,40 @@ function SortableFileItem({ item, onRemove }: { item: PdfFile; onRemove: (id: st
   );
 }
 
-async function rasterizePageToImageBytes(file: globalThis.File, pageIndex: number): Promise<Uint8Array> {
+// Rasterized pages per uploaded file. Keyed weakly by the File object, so
+// entries are dropped automatically once the file is removed from the list.
+// This keeps live-preview updates (reordering, switching layouts) fast.
+const rasterCache = new WeakMap<globalThis.File, Promise<Uint8Array[]>>();
+
+function rasterizeFile(file: globalThis.File): Promise<Uint8Array[]> {
+  let pages = rasterCache.get(file);
+  if (!pages) {
+    pages = rasterizeAllPages(file);
+    rasterCache.set(file, pages);
+    pages.catch(() => rasterCache.delete(file));
+  }
+  return pages;
+}
+
+async function rasterizeAllPages(file: globalThis.File): Promise<Uint8Array[]> {
   const arrayBuffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
   const pdfDoc = await loadingTask.promise;
-  const page = await pdfDoc.getPage(pageIndex + 1);
-  
-  const viewport = page.getViewport({ scale: 4.0 }); 
+  try {
+    const pages: Uint8Array[] = [];
+    for (let i = 1; i <= pdfDoc.numPages; i++) {
+      const page = await pdfDoc.getPage(i);
+      pages.push(await renderPageToJpeg(page));
+      page.cleanup();
+    }
+    return pages;
+  } finally {
+    loadingTask.destroy();
+  }
+}
+
+async function renderPageToJpeg(page: pdfjsLib.PDFPageProxy): Promise<Uint8Array> {
+  const viewport = page.getViewport({ scale: 4.0 });
   
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
@@ -92,15 +120,14 @@ async function rasterizePageToImageBytes(file: globalThis.File, pageIndex: numbe
   if (context) {
     context.fillStyle = 'white'; 
     context.fillRect(0, 0, canvas.width, canvas.height);
-    const renderContext: any = {
-      canvasContext: context,
-      viewport: viewport,
-    };
-    await page.render(renderContext).promise;
+    await page.render({ canvas, canvasContext: context, viewport }).promise;
   }
   
   return new Promise((resolve, reject) => {
      canvas.toBlob((blob) => {
+        // Release the large canvas backing store right away
+        canvas.width = 0;
+        canvas.height = 0;
         if (blob) {
            blob.arrayBuffer().then(buf => resolve(new Uint8Array(buf))).catch(reject);
         } else {
@@ -108,6 +135,30 @@ async function rasterizePageToImageBytes(file: globalThis.File, pageIndex: numbe
         }
      }, 'image/jpeg', 0.95);
   });
+}
+
+type DrawSource = PDFImage | PDFEmbeddedPage;
+
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Draws a page or image as large as possible inside the box, centred. */
+function drawFitted(page: PDFPage, source: DrawSource, box: Box) {
+  const scale = Math.min(box.width / source.width, box.height / source.height);
+  const width = source.width * scale;
+  const height = source.height * scale;
+  const options = {
+    x: box.x + (box.width - width) / 2,
+    y: box.y + (box.height - height) / 2,
+    width,
+    height,
+  };
+  if (source instanceof PDFImage) page.drawImage(source, options);
+  else page.drawPage(source, options);
 }
 
 function PosterOptimizer() {
@@ -119,6 +170,7 @@ function PosterOptimizer() {
   const [files, setFiles] = useState<PdfFile[]>([]);
   const [layoutMode, setLayoutMode] = useLocalStorage<'1-up' | '2-up'>('prideprint_poster_layout', '1-up');
   const [rasterize, setRasterize] = useLocalStorage('prideprint_poster_rasterize', false);
+  const [paperSize, setPaperSize] = useLocalStorage<PaperSize>('prideprint_poster_paper', 'Letter');
   const [isGeneratingDownload, setIsGeneratingDownload] = useState(false);
   const [isPreviewGenerating, setIsPreviewGenerating] = useState(false);
   const [isDragActive, setIsDragActive] = useState(false);
@@ -155,23 +207,23 @@ function PosterOptimizer() {
     setFiles(prev => [...prev, ...newItems]);
   };
 
-  const onDragOver = useCallback((e: React.DragEvent) => {
+  const onDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragActive(true);
-  }, []);
+  };
 
-  const onDragLeave = useCallback((e: React.DragEvent) => {
+  const onDragLeave = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragActive(false);
-  }, []);
+  };
 
-  const onDrop = useCallback((e: React.DragEvent) => {
+  const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragActive(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       handleFilesAdded(Array.from(e.dataTransfer.files));
     }
-  }, []);
+  };
 
   const removeFile = (id: string) => {
     setFiles(prev => prev.filter(f => f.id !== id));
@@ -181,111 +233,55 @@ function PosterOptimizer() {
     if (files.length === 0) return null;
     
     const finalPdf = await PDFDocument.create();
-    const LETTER_WIDTH = 612; 
-    const LETTER_HEIGHT = 792; 
-    const MARGIN = 18; 
+    const paper = getPaper(paperSize);
+    const MARGIN = 18;
 
-    if (layoutMode === '1-up') {
-      for (const item of files) {
-        const fileBuffer = await item.file.arrayBuffer();
-        const pdf = await PDFDocument.load(fileBuffer);
-        const pagesCount = pdf.getPageCount();
-        
-        for (let i = 0; i < pagesCount; i++) {
-          const page = finalPdf.addPage([LETTER_WIDTH, LETTER_HEIGHT]);
-          
-          let drawSource: any;
-          if (rasterize) {
-             const imageBytes = await rasterizePageToImageBytes(item.file, i);
-             drawSource = await finalPdf.embedJpg(imageBytes);
-          } else {
-             const [embeddedPage] = await finalPdf.embedPdf(pdf, [i]);
-             drawSource = embeddedPage;
-          }
-          
-          const scale = Math.min(
-            (LETTER_WIDTH - 2 * MARGIN) / drawSource.width,
-            (LETTER_HEIGHT - 2 * MARGIN) / drawSource.height
-          );
-          
-          const scaledWidth = drawSource.width * scale;
-          const scaledHeight = drawSource.height * scale;
-          
-          const drawOptions = {
-            x: (LETTER_WIDTH - scaledWidth) / 2,
-            y: (LETTER_HEIGHT - scaledHeight) / 2,
-            width: scaledWidth,
-            height: scaledHeight,
-          };
-
-          if (rasterize) {
-             page.drawImage(drawSource, drawOptions);
-          } else {
-             page.drawPage(drawSource, drawOptions);
-          }
+    // Every page of every file, in list order
+    const sources: DrawSource[] = [];
+    for (const item of files) {
+      if (rasterize) {
+        for (const bytes of await rasterizeFile(item.file)) {
+          sources.push(await finalPdf.embedJpg(bytes));
         }
-      }
-    } else {
-      const allSources: any[] = [];
-      for (const item of files) {
-        const fileBuffer = await item.file.arrayBuffer();
-        const pdf = await PDFDocument.load(fileBuffer);
-        const numPages = pdf.getPageCount();
-        
-        for (let i = 0; i < numPages; i++) {
-           if (rasterize) {
-              const imageBytes = await rasterizePageToImageBytes(item.file, i);
-              const drawSource = await finalPdf.embedJpg(imageBytes);
-              allSources.push({ type: 'image', source: drawSource });
-           } else {
-              const [embeddedPage] = await finalPdf.embedPdf(pdf, [i]);
-              allSources.push({ type: 'page', source: embeddedPage });
-           }
-        }
-      }
-      
-      for(let i = 0; i < allSources.length; i += 2) {
-         const page = finalPdf.addPage([LETTER_HEIGHT, LETTER_WIDTH]); 
-         const leftItem = allSources[i];
-         const rightItem = allSources[i+1];
-         
-         const cellWidth = (LETTER_HEIGHT / 2) - (MARGIN * 1.5);
-         const cellHeight = LETTER_WIDTH - (MARGIN * 2);
-         
-         if (leftItem) {
-            const drawSource = leftItem.source;
-            const scale = Math.min(cellWidth / drawSource.width, cellHeight / drawSource.height);
-            const w = drawSource.width * scale;
-            const h = drawSource.height * scale;
-            const drawOptions = {
-               x: MARGIN + (cellWidth - w) / 2,
-               y: MARGIN + (cellHeight - h) / 2,
-               width: w,
-               height: h
-            };
-            if (leftItem.type === 'image') page.drawImage(drawSource, drawOptions);
-            else page.drawPage(drawSource, drawOptions);
-         }
-         
-         if (rightItem) {
-            const drawSource = rightItem.source;
-            const scale = Math.min(cellWidth / drawSource.width, cellHeight / drawSource.height);
-            const w = drawSource.width * scale;
-            const h = drawSource.height * scale;
-            const drawOptions = {
-               x: (LETTER_HEIGHT / 2) + (MARGIN / 2) + (cellWidth - w) / 2,
-               y: MARGIN + (cellHeight - h) / 2,
-               width: w,
-               height: h
-            };
-            if (rightItem.type === 'image') page.drawImage(drawSource, drawOptions);
-            else page.drawPage(drawSource, drawOptions);
-         }
+      } else {
+        const pdf = await PDFDocument.load(await item.file.arrayBuffer());
+        sources.push(...await finalPdf.embedPdf(pdf, pdf.getPageIndices()));
       }
     }
 
-    return await finalPdf.save();
-  }, [files, layoutMode, rasterize]);
+    if (layoutMode === '1-up') {
+      for (const source of sources) {
+        const page = finalPdf.addPage([paper.width, paper.height]);
+        drawFitted(page, source, {
+          x: MARGIN,
+          y: MARGIN,
+          width: paper.width - MARGIN * 2,
+          height: paper.height - MARGIN * 2,
+        });
+      }
+    } else {
+      // Landscape sheet with two posters side by side
+      const sheetWidth = paper.height;
+      const sheetHeight = paper.width;
+      const cellWidth = sheetWidth / 2 - MARGIN * 1.5;
+      const cellHeight = sheetHeight - MARGIN * 2;
+
+      for (let i = 0; i < sources.length; i += 2) {
+        const page = finalPdf.addPage([sheetWidth, sheetHeight]);
+        drawFitted(page, sources[i], { x: MARGIN, y: MARGIN, width: cellWidth, height: cellHeight });
+        if (sources[i + 1]) {
+          drawFitted(page, sources[i + 1], {
+            x: sheetWidth / 2 + MARGIN / 2,
+            y: MARGIN,
+            width: cellWidth,
+            height: cellHeight,
+          });
+        }
+      }
+    }
+
+    return finalPdf.save();
+  }, [files, layoutMode, rasterize, paperSize]);
 
   useEffect(() => {
     let isMounted = true;
@@ -306,8 +302,7 @@ function PosterOptimizer() {
            return;
         }
         
-        const blob = new Blob([bytes as any], { type: 'application/pdf' });
-        const url = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(pdfBlob(bytes));
         setPreviewUrl(url);
         urlToRevoke = url;
       } catch (err) {
@@ -336,15 +331,7 @@ function PosterOptimizer() {
       const pdfBytes = await generatePdfBytes();
       if (!pdfBytes) return;
       
-      const blob = new Blob([pdfBytes as any], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `print_ready_${layoutMode}_${Date.now()}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      downloadBlob(pdfBlob(pdfBytes), `print_ready_${layoutMode}_${paperSize}_${Date.now()}.pdf`);
     } catch (error) {
       console.error(error);
       showError('An error occurred while generating the PDF. Please try again.');
@@ -470,6 +457,18 @@ function PosterOptimizer() {
               <span className="step-number">2</span>
               <h2 className="panel-title">Choose Layout</h2>
             </div>
+            <label className="settings-label">
+              <strong>Paper Size</strong>
+              <select
+                className="settings-input"
+                value={paperSize}
+                onChange={(e) => setPaperSize(e.target.value as PaperSize)}
+              >
+                {Object.entries(PAPER_SIZES).map(([key, data]) => (
+                  <option key={key} value={key}>{data.name}</option>
+                ))}
+              </select>
+            </label>
             <div className="layout-options">
               <div 
                 className={`layout-option ${layoutMode === '1-up' ? 'selected' : ''}`}
@@ -478,7 +477,7 @@ function PosterOptimizer() {
                 <Copy size={24} className="layout-icon" />
                 <div className="layout-info">
                   <h4>Standard (1 per page)</h4>
-                  <p>Scales down to fit on a single letter page</p>
+                  <p>Scales down to fit on a single {paperSize} page</p>
                 </div>
               </div>
               <div 
@@ -488,7 +487,7 @@ function PosterOptimizer() {
                 <Printer size={24} className="layout-icon" />
                 <div className="layout-info">
                   <h4>Side-by-Side (2 per page)</h4>
-                  <p>Fits two posters on landscape letter paper</p>
+                  <p>Fits two posters on landscape {paperSize} paper</p>
                 </div>
               </div>
             </div>

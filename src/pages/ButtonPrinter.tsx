@@ -1,10 +1,10 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { 
-  UploadCloud, 
-  Image as ImageIcon, 
-  Trash2, 
-  GripVertical, 
-  Printer, 
+import React, { useState, useRef, useCallback, useEffect, useEffectEvent, useMemo } from 'react';
+import {
+  UploadCloud,
+  Image as ImageIcon,
+  Trash2,
+  GripVertical,
+  Printer,
   Info,
   Loader2,
   Plus,
@@ -13,11 +13,11 @@ import {
   Crop as CropIcon,
   X,
   Check,
-  ZoomIn
+  ZoomIn,
+  Download,
 } from 'lucide-react';
-import { useError } from '../contexts/ErrorContext';
+import { useError } from '../contexts/useError';
 import { useLocalStorage } from '../hooks/useLocalStorage';
-import { PDFDocument, rgb } from 'pdf-lib';
 import {
   DndContext,
   closestCenter,
@@ -35,23 +35,50 @@ import {
   useSortable
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import Cropper from 'react-easy-crop';
+import Cropper, { type Area, type MediaSize } from 'react-easy-crop';
+import { PAPER_SIZES, type PaperSize } from '../lib/paper';
+import {
+  BUTTON_PRESETS,
+  artDiameterInches,
+  computeSheetLayout,
+  generateButtonSheet,
+  suggestCutSize,
+  type ArtworkFit,
+  type WrapFill,
+} from '../lib/buttons';
+import { buildTemplatePng, buildTemplateSvg, templateSizePx, TEMPLATE_DPI } from '../lib/buttonTemplate';
+import { downloadBlob, pdfBlob } from '../lib/download';
 import '../App.css';
 
 interface ImageFile {
   id: string;
   file: globalThis.File;
   previewUrl: string;
-  isLowQuality?: boolean;
+  isLowQuality: boolean;
+  copies: number;
+  fit: ArtworkFit;
 }
 
-const PAPER_SIZES = {
-  'Letter': { width: 612, height: 792, name: 'Letter (8.5" x 11")' },
-  'Legal': { width: 612, height: 1008, name: 'Legal (8.5" x 14")' },
-  'A4': { width: 595.28, height: 841.89, name: 'A4 (210 x 297mm)' },
-};
+const MAX_COPIES = 500;
+const LOW_QUALITY_PX = 400;
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 8;
+const MAX_CROP_PX = 4000;
 
-function SortableImageItem({ item, onRemove, onCrop }: { item: ImageFile; onRemove: (id: string) => void; onCrop: (id: string) => void }) {
+function clampCopies(value: string): number {
+  const n = parseInt(value, 10);
+  if (!Number.isFinite(n)) return 1;
+  return Math.min(MAX_COPIES, Math.max(1, n));
+}
+
+interface SortableImageItemProps {
+  item: ImageFile;
+  onRemove: (id: string) => void;
+  onCrop: (id: string) => void;
+  onChange: (id: string, changes: Partial<Pick<ImageFile, 'copies' | 'fit'>>) => void;
+}
+
+function SortableImageItem({ item, onRemove, onCrop, onChange }: SortableImageItemProps) {
   const {
     attributes,
     listeners,
@@ -66,74 +93,71 @@ function SortableImageItem({ item, onRemove, onCrop }: { item: ImageFile; onRemo
   };
 
   return (
-    <div ref={setNodeRef} style={style} className="file-item">
-      <div className="file-info">
-        <div {...attributes} {...listeners} className="drag-handle">
-          <GripVertical size={18} />
+    <div ref={setNodeRef} style={style} className="file-item button-item">
+      <div className="button-item-row">
+        <div className="file-info">
+          <div {...attributes} {...listeners} className="drag-handle">
+            <GripVertical size={18} />
+          </div>
+          <img src={item.previewUrl} alt="" className="button-item-thumb" />
+          <span className="file-name" title={item.file.name}>{item.file.name}</span>
+          {item.isLowQuality && (
+             <span title="Low resolution. Print may look pixelated." className="low-quality-icon">
+               <AlertTriangle size={16} />
+             </span>
+          )}
         </div>
-        <img src={item.previewUrl} alt="preview" style={{ width: 32, height: 32, objectFit: 'cover', borderRadius: 4 }} />
-        <span className="file-name" title={item.file.name}>{item.file.name}</span>
-        {item.isLowQuality && (
-           <span title="Low resolution. Print may look pixelated." style={{ color: 'var(--danger-color)', display: 'flex', alignItems: 'center', cursor: 'help' }}>
-             <AlertTriangle size={16} />
-           </span>
-        )}
+        <div className="item-actions">
+          <button
+            className="crop-btn"
+            onClick={() => onCrop(item.id)}
+            aria-label="Crop image"
+            title="Crop"
+          >
+            <CropIcon size={18} />
+          </button>
+          <button
+            className="remove-btn"
+            onClick={() => onRemove(item.id)}
+            aria-label="Remove image"
+            title="Remove"
+          >
+            <Trash2 size={18} />
+          </button>
+        </div>
       </div>
-      <div style={{ display: 'flex', gap: '0.25rem' }}>
-        <button 
-          className="crop-btn" 
-          onClick={() => onCrop(item.id)}
-          aria-label="Crop image"
-        >
-          <CropIcon size={18} />
-        </button>
-        <button 
-          className="remove-btn" 
-          onClick={() => onRemove(item.id)}
-          aria-label="Remove image"
-        >
-          <Trash2 size={18} />
-        </button>
+      <div className="button-item-controls">
+        <div className="segmented" role="group" aria-label="Artwork sizing">
+          <button
+            type="button"
+            className={item.fit === 'cut' ? 'active' : ''}
+            onClick={() => onChange(item.id, { fit: 'cut' })}
+            title="Art fills the whole cut circle and wraps around the edge"
+          >
+            Full bleed
+          </button>
+          <button
+            type="button"
+            className={item.fit === 'face' ? 'active' : ''}
+            onClick={() => onChange(item.id, { fit: 'face' })}
+            title="Art fits the visible front; the edge uses the wrap fill"
+          >
+            Front face
+          </button>
+        </div>
+        <label className="copies-control">
+          Copies
+          <input
+            type="number"
+            min={1}
+            max={MAX_COPIES}
+            value={item.copies}
+            onChange={(e) => onChange(item.id, { copies: clampCopies(e.target.value) })}
+          />
+        </label>
       </div>
     </div>
   );
-}
-
-// Helper to crop image to a perfect square using canvas
-async function cropImageToSquareBytes(file: globalThis.File): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const size = Math.min(img.width, img.height);
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return reject(new Error("No canvas context"));
-        
-        const startX = (img.width - size) / 2;
-        const startY = (img.height - size) / 2;
-        
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, size, size);
-        ctx.drawImage(img, startX, startY, size, size, 0, 0, size, size);
-        
-        canvas.toBlob((blob) => {
-          if (blob) {
-            blob.arrayBuffer().then(buf => resolve(new Uint8Array(buf))).catch(reject);
-          } else {
-            reject(new Error("Canvas toBlob failed"));
-          }
-        }, 'image/jpeg', 0.95);
-      };
-      img.onerror = reject;
-      img.src = e.target?.result as string;
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
 }
 
 export default function ButtonPrinter() {
@@ -143,20 +167,36 @@ export default function ButtonPrinter() {
 
   const { showError } = useError();
   const [images, setImages] = useState<ImageFile[]>([]);
+
+  // Size
   const [buttonSize, setButtonSize] = useLocalStorage<number>('prideprint_button_size', 1.25);
   const [isCustomSize, setIsCustomSize] = useLocalStorage<boolean>('prideprint_is_custom_size', false);
-  const [paperSize, setPaperSize] = useLocalStorage<keyof typeof PAPER_SIZES>('prideprint_paper_size', 'Letter');
-  const [copies, setCopies] = useLocalStorage<number>('prideprint_button_copies', 1);
+  const [cutSize, setCutSize] = useLocalStorage<number>('prideprint_button_cut_size', suggestCutSize(buttonSize));
+  const effectiveCutSize = Math.max(cutSize, buttonSize);
+
+  // Artwork
+  const [defaultFit, setDefaultFit] = useLocalStorage<ArtworkFit>('prideprint_button_artwork_fit', 'cut');
+  const [defaultCopies, setDefaultCopies] = useLocalStorage<number>('prideprint_button_copies', 1);
+  const [wrapFill, setWrapFill] = useLocalStorage<WrapFill>('prideprint_button_wrap_fill', 'white');
+  const [wrapColor, setWrapColor] = useLocalStorage<string>('prideprint_button_wrap_color', '#ffffff');
   const [printBleed, setPrintBleed] = useLocalStorage<boolean>('prideprint_button_bleed', true);
+
+  // Sheet
+  const [paperSize, setPaperSize] = useLocalStorage<PaperSize>('prideprint_paper_size', 'Letter');
+  const [tightPacking, setTightPacking] = useLocalStorage<boolean>('prideprint_button_tight_packing', false);
   const [showOutline, setShowOutline] = useLocalStorage<boolean>('prideprint_button_outline', true);
+  const [showFaceGuide, setShowFaceGuide] = useLocalStorage<boolean>('prideprint_button_face_guide', true);
+  const [scaleCheck, setScaleCheck] = useLocalStorage<boolean>('prideprint_button_scale_check', true);
+
   const [imgUrl, setImgUrl] = useState('');
   const [isUrlLoading, setIsUrlLoading] = useState(false);
-  
+
   // Crop states
   const [croppingImageId, setCroppingImageId] = useState<string | null>(null);
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
-  const [croppedAreaPixels, setCroppedAreaPixels] = useState<any>(null);
+  const [croppedAreaPixels, setCroppedAreaPixels] = useState<Area | null>(null);
+  const [cropMediaSize, setCropMediaSize] = useState<MediaSize | null>(null);
 
   const [isGeneratingDownload, setIsGeneratingDownload] = useState(false);
   const [isPreviewGenerating, setIsPreviewGenerating] = useState(false);
@@ -170,6 +210,31 @@ export default function ButtonPrinter() {
       coordinateGetter: sortableKeyboardCoordinates,
     })
   );
+
+  // ----- Derived values -----
+
+  const artDiameterPts = artDiameterInches(effectiveCutSize, printBleed) * 72;
+  const layout = useMemo(
+    () => computeSheetLayout(paperSize, artDiameterPts, tightPacking),
+    [paperSize, artDiameterPts, tightPacking],
+  );
+  const perSheet = layout.centers.length;
+  const totalButtons = images.reduce((sum, img) => sum + img.copies, 0);
+  const sheetCount = Math.ceil(totalButtons / perSheet);
+
+  const mixedFit = images.some(img => img.fit !== images[0].fit);
+  const shownFit = images.length > 0 && !mixedFit ? images[0].fit : defaultFit;
+  const mixedCopies = images.some(img => img.copies !== images[0].copies);
+  const anyFaceFit = images.length > 0 ? images.some(img => img.fit === 'face') : defaultFit === 'face';
+
+  const croppingImage = images.find(i => i.id === croppingImageId);
+  // Zoom at which the whole picture fits inside the square
+  const fitZoom = cropMediaSize
+    ? Math.min(cropMediaSize.naturalWidth, cropMediaSize.naturalHeight) /
+      Math.max(cropMediaSize.naturalWidth, cropMediaSize.naturalHeight)
+    : 1;
+
+  // ----- Image list -----
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
@@ -185,96 +250,150 @@ export default function ButtonPrinter() {
   const handleFilesAdded = async (newFiles: globalThis.File[]) => {
     const validImages = newFiles.filter(f => f.type.startsWith('image/'));
     if (validImages.length === 0) return;
-    
+
     for (const file of validImages) {
       const url = URL.createObjectURL(file);
-      
       const img = new Image();
       img.src = url;
-      await new Promise(r => {
-        img.onload = r;
-        img.onerror = r;
-      });
-      
-      const isLowQuality = Math.min(img.width, img.height) < 400;
-      
+      try {
+        await img.decode();
+      } catch {
+        URL.revokeObjectURL(url);
+        showError(`"${file.name}" couldn't be opened. Try saving it as a JPG or PNG.`);
+        continue;
+      }
+
       setImages(prev => [...prev, {
         id: `${file.name}-${Date.now()}-${Math.random()}`,
         file,
         previewUrl: url,
-        isLowQuality
+        isLowQuality: Math.min(img.naturalWidth, img.naturalHeight) < LOW_QUALITY_PX,
+        copies: defaultCopies,
+        fit: defaultFit,
       }]);
+    }
+  };
+
+  const addImageFromUrl = async (url: string) => {
+    setIsUrlLoading(true);
+    try {
+       const proxyUrl = import.meta.env.DEV
+         ? `https://corsproxy.io/?${encodeURIComponent(url)}`
+         : `/api/proxy?url=${encodeURIComponent(url)}`;
+       const res = await fetch(proxyUrl);
+       if (!res.ok) throw new Error("Failed to fetch");
+       const blob = await res.blob();
+       if (!blob.type.startsWith('image/')) throw new Error("Not an image");
+
+       const name = decodeURIComponent(new URL(url).pathname.split('/').pop() || '') || 'url-image';
+       const file = new File([blob], name, { type: blob.type });
+       await handleFilesAdded([file]);
+       return true;
+    } catch {
+       showError("Could not load image from that URL. It might be protected or invalid.");
+       return false;
+    } finally {
+       setIsUrlLoading(false);
     }
   };
 
   const handleAddUrl = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!imgUrl) return;
-    setIsUrlLoading(true);
-    try {
-       const proxyUrl = import.meta.env.DEV 
-         ? `https://corsproxy.io/?${encodeURIComponent(imgUrl)}`
-         : `/api/proxy?url=${encodeURIComponent(imgUrl)}`;
-       const res = await fetch(proxyUrl);
-       if (!res.ok) throw new Error("Failed to fetch");
-       const blob = await res.blob();
-       if (!blob.type.startsWith('image/')) throw new Error("Not an image");
-       
-       const file = new File([blob], "url-image.jpg", { type: blob.type });
-       await handleFilesAdded([file]);
-       setImgUrl('');
-    } catch (err) {
-       showError("Could not load image from that URL. It might be protected or invalid.");
-    } finally {
-       setIsUrlLoading(false);
-    }
+    if (await addImageFromUrl(imgUrl)) setImgUrl('');
   };
 
+  // Ctrl+V anywhere on the page adds a copied image (or image link)
+  const onPaste = useEffectEvent((e: ClipboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea, [contenteditable="true"]')) return;
+
+    const files = Array.from(e.clipboardData?.files ?? []).filter(f => f.type.startsWith('image/'));
+    if (files.length > 0) {
+      e.preventDefault();
+      handleFilesAdded(files);
+      return;
+    }
+    const text = e.clipboardData?.getData('text/plain').trim() ?? '';
+    if (/^https?:\/\/\S+$/i.test(text)) {
+      e.preventDefault();
+      addImageFromUrl(text);
+    }
+  });
+
+  useEffect(() => {
+    const listener = (e: ClipboardEvent) => onPaste(e);
+    window.addEventListener('paste', listener);
+    return () => window.removeEventListener('paste', listener);
+  }, []);
+
+  const updateImage = useCallback((id: string, changes: Partial<Pick<ImageFile, 'copies' | 'fit'>>) => {
+    setImages(prev => prev.map(img => (img.id === id ? { ...img, ...changes } : img)));
+  }, []);
+
+  const applyFitToAll = (fit: ArtworkFit) => {
+    setDefaultFit(fit);
+    setImages(prev => prev.map(img => ({ ...img, fit })));
+  };
+
+  const applyCopiesToAll = (copies: number) => {
+    setDefaultCopies(copies);
+    setImages(prev => prev.map(img => ({ ...img, copies })));
+  };
+
+  const removeFile = (id: string) => {
+    setImages(prev => {
+      const item = prev.find(i => i.id === id);
+      if (item) URL.revokeObjectURL(item.previewUrl);
+      return prev.filter(f => f.id !== id);
+    });
+  };
+
+  // ----- Cropping -----
+
   const handleSaveCrop = async () => {
-    if (!croppingImageId || !croppedAreaPixels) return;
-    
-    const imageToCrop = images.find(i => i.id === croppingImageId);
-    if (!imageToCrop) return;
-    
+    if (!croppingImage || !croppedAreaPixels) return;
+
     try {
        const img = new Image();
-       img.src = imageToCrop.previewUrl;
-       await new Promise(r => {
-         img.onload = r;
-         img.onerror = r;
-       });
-       
+       img.src = croppingImage.previewUrl;
+       await img.decode();
+
+       // The square may reach past the picture when zoomed out, so draw the
+       // picture offset onto a square canvas. Empty space stays transparent.
+       const scale = Math.min(1, MAX_CROP_PX / croppedAreaPixels.width);
+       const size = Math.max(1, Math.round(croppedAreaPixels.width * scale));
        const canvas = document.createElement('canvas');
-       canvas.width = croppedAreaPixels.width;
-       canvas.height = croppedAreaPixels.height;
+       canvas.width = size;
+       canvas.height = size;
        const ctx = canvas.getContext('2d');
        if (!ctx) throw new Error("No canvas");
-       
-       ctx.drawImage(
-          img,
-          croppedAreaPixels.x,
-          croppedAreaPixels.y,
-          croppedAreaPixels.width,
-          croppedAreaPixels.height,
-          0,
-          0,
-          croppedAreaPixels.width,
-          croppedAreaPixels.height
-       );
-       
-       const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.95));
+       ctx.imageSmoothingQuality = 'high';
+       ctx.scale(scale, scale);
+       ctx.drawImage(img, -croppedAreaPixels.x, -croppedAreaPixels.y);
+
+       // PNG keeps transparency (e.g. a circle design's corners)
+       const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
        if (!blob) throw new Error("Failed to create blob");
-       
-       const newFile = new File([blob], imageToCrop.file.name, { type: 'image/jpeg' });
+
+       const baseName = croppingImage.file.name.replace(/\.[^.]+$/, '');
+       const newFile = new File([blob], `${baseName}.png`, { type: 'image/png' });
        const newPreviewUrl = URL.createObjectURL(blob);
-       
+       const croppedId = croppingImage.id;
+
        setImages(prev => prev.map(imgItem => {
-         if (imgItem.id === croppingImageId) {
-           return { ...imgItem, file: newFile, previewUrl: newPreviewUrl };
+         if (imgItem.id === croppedId) {
+           return {
+             ...imgItem,
+             file: newFile,
+             previewUrl: newPreviewUrl,
+             isLowQuality: size < LOW_QUALITY_PX,
+           };
          }
          return imgItem;
        }));
-       
+       URL.revokeObjectURL(croppingImage.previewUrl);
+
        closeCropModal();
     } catch (e) {
        console.error(e);
@@ -287,144 +406,66 @@ export default function ButtonPrinter() {
     setCrop({ x: 0, y: 0 });
     setZoom(1);
     setCroppedAreaPixels(null);
+    setCropMediaSize(null);
   };
 
-  const onDragOver = useCallback((e: React.DragEvent) => {
+  // ----- File drop -----
+
+  const onDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragActive(true);
-  }, []);
+  };
 
-  const onDragLeave = useCallback((e: React.DragEvent) => {
+  const onDragLeave = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragActive(false);
-  }, []);
+  };
 
-  const onDrop = useCallback((e: React.DragEvent) => {
+  const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragActive(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       handleFilesAdded(Array.from(e.dataTransfer.files));
     }
-  }, []);
-
-  const removeFile = (id: string) => {
-    setImages(prev => {
-      const item = prev.find(i => i.id === id);
-      if (item) URL.revokeObjectURL(item.previewUrl);
-      return prev.filter(f => f.id !== id);
-    });
   };
 
-  const generatePdfBytes = useCallback(async () => {
-    if (images.length === 0) return null;
-    
-    const finalPdf = await PDFDocument.create();
-    const paper = PAPER_SIZES[paperSize];
-    const MARGIN = 36;
-    const GAP = 18;
-    
-    const buttonSizePts = buttonSize * 72;
-    const bleedPts = printBleed ? (0.125 * 72) : 0;
-    const imageSizePts = buttonSizePts + (bleedPts * 2);
-    const slotSize = imageSizePts + GAP;
-    
-    const usableWidth = paper.width - (MARGIN * 2);
-    const usableHeight = paper.height - (MARGIN * 2);
-    
-    const cols = Math.max(1, Math.floor((usableWidth + GAP) / slotSize));
-    const rows = Math.max(1, Math.floor((usableHeight + GAP) / slotSize));
-    
-    const itemsPerPage = cols * rows;
-    
-    const imageBytesArray: Uint8Array[] = [];
-    for (const img of images) {
-      const bytes = await cropImageToSquareBytes(img.file);
-      for (let i = 0; i < copies; i++) {
-        imageBytesArray.push(bytes);
-      }
-    }
-    
-    const embeddedImagesCache = new Map<Uint8Array, any>();
-    
-    let currentPage = finalPdf.addPage([paper.width, paper.height]);
-    let currentItemOnPage = 0;
-    
-    for (const bytes of imageBytesArray) {
-      if (currentItemOnPage >= itemsPerPage) {
-        currentPage = finalPdf.addPage([paper.width, paper.height]);
-        currentItemOnPage = 0;
-      }
-      
-      let pdfImage = embeddedImagesCache.get(bytes);
-      if (!pdfImage) {
-        pdfImage = await finalPdf.embedJpg(bytes);
-        embeddedImagesCache.set(bytes, pdfImage);
-      }
-      
-      const col = currentItemOnPage % cols;
-      const row = Math.floor(currentItemOnPage / cols);
-      
-      const x = MARGIN + (col * slotSize);
-      const y = paper.height - MARGIN - imageSizePts - (row * slotSize);
-      
-      currentPage.drawImage(pdfImage, {
-        x,
-        y,
-        width: imageSizePts,
-        height: imageSizePts,
-      });
-      
-      const centerX = x + (imageSizePts / 2);
-      const centerY = y + (imageSizePts / 2);
-      const radius = buttonSizePts / 2;
-      
-      if (showOutline) {
-        currentPage.drawCircle({
-          x: centerX,
-          y: centerY,
-          size: radius,
-          borderWidth: 2,
-          borderColor: rgb(0, 0, 0),
-          color: undefined,
-        });
-        
-        currentPage.drawCircle({
-          x: centerX,
-          y: centerY,
-          size: radius - 1,
-          borderWidth: 1,
-          borderColor: rgb(1, 1, 1),
-          color: undefined,
-        });
-      }
-      
-      currentItemOnPage++;
-    }
+  // ----- PDF -----
 
-    return await finalPdf.save();
-  }, [images, buttonSize, paperSize, copies, printBleed, showOutline]);
+  const generatePdfBytes = useCallback((forPreview: boolean) => {
+    return generateButtonSheet(
+      images.map(img => ({ file: img.file, copies: img.copies, fit: img.fit })),
+      {
+        paperSize,
+        faceSize: buttonSize,
+        cutSize: effectiveCutSize,
+        bleed: printBleed,
+        wrapFill,
+        wrapColor,
+        tightPacking,
+        cutLine: showOutline,
+        scaleCheck,
+        faceGuide: forPreview && showFaceGuide,
+      },
+    );
+  }, [images, paperSize, buttonSize, effectiveCutSize, printBleed, wrapFill, wrapColor, tightPacking, showOutline, scaleCheck, showFaceGuide]);
 
   useEffect(() => {
     let isMounted = true;
     let urlToRevoke: string | null = null;
-    
+
     const updatePreview = async () => {
       if (images.length === 0) {
         setPreviewPdfUrl(null);
         setIsPreviewGenerating(false);
         return;
       }
-      
+
       setIsPreviewGenerating(true);
       try {
-        const bytes = await generatePdfBytes();
-        if (!isMounted || !bytes) {
-           setIsPreviewGenerating(false);
-           return;
-        }
-        
-        const blob = new Blob([bytes as any], { type: 'application/pdf' });
-        const url = URL.createObjectURL(blob);
+        const bytes = await generatePdfBytes(true);
+        if (!isMounted || !bytes) return;
+
+        const url = URL.createObjectURL(pdfBlob(bytes));
         setPreviewPdfUrl(url);
         urlToRevoke = url;
       } catch (err) {
@@ -433,9 +474,9 @@ export default function ButtonPrinter() {
         if (isMounted) setIsPreviewGenerating(false);
       }
     };
-    
+
     const timeoutId = setTimeout(updatePreview, 600);
-    
+
     return () => {
       isMounted = false;
       clearTimeout(timeoutId);
@@ -443,25 +484,16 @@ export default function ButtonPrinter() {
         URL.revokeObjectURL(urlToRevoke);
       }
     };
-  }, [generatePdfBytes, images.length]); 
+  }, [generatePdfBytes, images.length]);
 
   const downloadPDF = async () => {
     if (images.length === 0) return;
     setIsGeneratingDownload(true);
-    
+
     try {
-      const pdfBytes = await generatePdfBytes();
+      const pdfBytes = await generatePdfBytes(false);
       if (!pdfBytes) return;
-      
-      const blob = new Blob([pdfBytes as any], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `buttons_${buttonSize}in_${Date.now()}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      downloadBlob(pdfBlob(pdfBytes), `buttons_${buttonSize}in_${Date.now()}.pdf`);
     } catch (error) {
       console.error('Error generating PDF:', error);
       showError('An error occurred while generating the PDF. Please try again.');
@@ -470,44 +502,120 @@ export default function ButtonPrinter() {
     }
   };
 
+  const downloadTemplate = async (format: 'svg' | 'png') => {
+    const name = `button-template_${buttonSize}in_cut-${effectiveCutSize}in.${format}`;
+    try {
+      const blob = format === 'svg'
+        ? new Blob([buildTemplateSvg(buttonSize, effectiveCutSize)], { type: 'image/svg+xml' })
+        : await buildTemplatePng(buttonSize, effectiveCutSize);
+      downloadBlob(blob, name);
+    } catch (error) {
+      console.error('Error generating template:', error);
+      showError('Could not create the design template. Please try again.');
+    }
+  };
+
+  const setSize = (size: number) => {
+    setButtonSize(size);
+    setCutSize(suggestCutSize(size));
+  };
+
+  const templatePx = templateSizePx(effectiveCutSize);
+
   return (
     <div className="app-container">
-      {croppingImageId && (
+      {croppingImage && (
         <div className="crop-modal-overlay">
           <div className="crop-modal-content glass-panel">
             <div className="crop-modal-header">
               <h3>Adjust Image</h3>
-              <button onClick={closeCropModal} className="close-modal-btn">
+              <button onClick={closeCropModal} className="close-modal-btn" aria-label="Close">
                 <X size={20} />
               </button>
             </div>
             <div className="crop-container">
                <Cropper
-                  image={images.find(i => i.id === croppingImageId)?.previewUrl}
+                  image={croppingImage.previewUrl}
                   crop={crop}
                   zoom={zoom}
+                  minZoom={MIN_ZOOM}
+                  maxZoom={MAX_ZOOM}
+                  zoomSpeed={0.1}
+                  restrictPosition={false}
                   aspect={1}
-                  cropShape="round"
-                  showGrid={true}
+                  cropShape="rect"
+                  showGrid={false}
+                  classes={{ cropAreaClassName: `button-crop-area${croppingImage.fit === 'cut' ? ' show-cut' : ''}` }}
+                  style={{
+                    // The square is the cut circle's square for full-bleed art
+                    // (bleed is added outside it), or the front face for
+                    // front-face art. Bleed never changes the framing.
+                    cropAreaStyle: {
+                      '--face-ratio': croppingImage.fit === 'cut' ? buttonSize / effectiveCutSize : 1,
+                      '--cut-ratio': 1,
+                    } as React.CSSProperties,
+                  }}
                   onCropChange={setCrop}
                   onZoomChange={setZoom}
-                  onCropComplete={(_croppedArea, croppedAreaPixels) => {
-                     setCroppedAreaPixels(croppedAreaPixels);
+                  onMediaLoaded={setCropMediaSize}
+                  onCropComplete={(_croppedArea, areaPixels) => {
+                     setCroppedAreaPixels(areaPixels);
                   }}
                />
             </div>
+            <p className="crop-hint">
+              {croppingImage.fit === 'cut'
+                ? 'The circle touching the square is the cut line, and only what is inside the dashed pink circle shows on the front. Print bleed adds a border outside this without moving your picture.'
+                : 'The square is exactly what gets printed, at the size of the front face. The dashed pink circle is the visible front.'}
+              {' '}Drag to move, scroll or use the slider to zoom. Zoom out to fit the whole picture.
+            </p>
             <div className="crop-controls">
               <ZoomIn size={18} className="zoom-icon" />
               <input
                 type="range"
                 value={zoom}
-                min={1}
-                max={3}
-                step={0.1}
+                min={MIN_ZOOM}
+                max={MAX_ZOOM}
+                step={0.01}
                 aria-label="Zoom"
                 onChange={(e) => setZoom(Number(e.target.value))}
                 className="zoom-slider"
               />
+              <label className="zoom-percent">
+                <input
+                  type="number"
+                  min={Math.round(MIN_ZOOM * 100)}
+                  max={Math.round(MAX_ZOOM * 100)}
+                  step={1}
+                  value={Math.round(zoom * 100)}
+                  onChange={(e) => {
+                    const pct = Number(e.target.value);
+                    if (pct > 0) setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pct / 100)));
+                  }}
+                  aria-label="Zoom percent"
+                />
+                %
+              </label>
+            </div>
+            <div className="crop-presets">
+              <button type="button" className="secondary-btn" onClick={() => { setZoom(fitZoom); setCrop({ x: 0, y: 0 }); }}>
+                Fit whole picture
+              </button>
+              {croppingImage.fit === 'cut' && (
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => {
+                    setZoom(Math.max(MIN_ZOOM, fitZoom * buttonSize / effectiveCutSize));
+                    setCrop({ x: 0, y: 0 });
+                  }}
+                >
+                  Fit inside front
+                </button>
+              )}
+              <button type="button" className="secondary-btn" onClick={() => { setZoom(1); setCrop({ x: 0, y: 0 }); }}>
+                Fill square
+              </button>
             </div>
             <div className="crop-modal-footer">
               <button className="save-crop-btn" onClick={handleSaveCrop}>
@@ -529,7 +637,7 @@ export default function ButtonPrinter() {
             <Info size={24} className="info-icon" />
             <div className="instructions-text">
               <strong>How to use</strong>
-              <p>Upload your button artwork (JPG/PNG). The app will automatically crop them to squares, arrange them in a grid, and draw a high-visibility circular cut line over each one! Use the Crop tool on any image to adjust it.</p>
+              <p>Upload, drop or <strong>paste (Ctrl+V)</strong> your button artwork. Each button gets a cut line at the full cut size, including the part that wraps behind the button. The dashed pink circle in the preview shows what will be visible on the front. Designing new art? Grab the <strong>design template</strong> in Step 2.</p>
             </div>
           </div>
 
@@ -542,10 +650,10 @@ export default function ButtonPrinter() {
                   <p>Upload images to see preview</p>
                 </div>
               )}
-              
+
               {previewPdfUrl && (
-                <iframe 
-                  src={`${previewPdfUrl}#view=FitH&toolbar=0&navpanes=0`} 
+                <iframe
+                  src={`${previewPdfUrl}#view=FitH&toolbar=0&navpanes=0`}
                   className={`pdf-preview ${isPreviewGenerating ? 'faded' : ''}`}
                   title="PDF Preview"
                 />
@@ -563,7 +671,7 @@ export default function ButtonPrinter() {
 
         <aside className="sidebar">
           {/* Step 1: Upload Images */}
-          <div 
+          <div
             className={`panel-section glass-panel step-panel ${isDragActive ? 'drag-active' : ''}`}
             onDragOver={onDragOver}
             onDragLeave={onDragLeave}
@@ -577,10 +685,10 @@ export default function ButtonPrinter() {
             <form onSubmit={handleAddUrl} className="url-upload-form">
               <div className="url-input-wrapper">
                 <LinkIcon size={16} className="url-icon" />
-                <input 
-                  type="url" 
-                  className="url-input" 
-                  placeholder="Paste an image URL here..." 
+                <input
+                  type="url"
+                  className="url-input"
+                  placeholder="Paste an image URL here..."
                   value={imgUrl}
                   onChange={(e) => setImgUrl(e.target.value)}
                   disabled={isUrlLoading}
@@ -596,37 +704,38 @@ export default function ButtonPrinter() {
             </div>
 
             {images.length === 0 ? (
-              <div 
+              <div
                 className="upload-placeholder"
                 onClick={() => fileInputRef.current?.click()}
               >
                 <UploadCloud className="upload-icon" />
-                <p>Click or drag Images here (JPG/PNG)</p>
+                <p>Click, drag or paste images here (JPG/PNG)</p>
               </div>
             ) : (
               <div className="file-manager">
-                <DndContext 
+                <DndContext
                   sensors={sensors}
                   collisionDetection={closestCenter}
                   onDragEnd={handleDragEnd}
                 >
                   <div className="file-list">
-                    <SortableContext 
+                    <SortableContext
                       items={images.map(f => f.id)}
                       strategy={verticalListSortingStrategy}
                     >
                       {images.map(img => (
-                        <SortableImageItem 
-                          key={img.id} 
-                          item={img} 
+                        <SortableImageItem
+                          key={img.id}
+                          item={img}
                           onRemove={removeFile}
                           onCrop={setCroppingImageId}
+                          onChange={updateImage}
                         />
                       ))}
                     </SortableContext>
                   </div>
                 </DndContext>
-                <button 
+                <button
                   className="add-more-btn"
                   onClick={() => fileInputRef.current?.click()}
                 >
@@ -634,11 +743,11 @@ export default function ButtonPrinter() {
                 </button>
               </div>
             )}
-            <input 
-              type="file" 
-              ref={fileInputRef} 
-              className="file-input" 
-              multiple 
+            <input
+              type="file"
+              ref={fileInputRef}
+              className="file-input"
+              multiple
               accept="image/*"
               onChange={(e) => {
                 if (e.target.files) handleFilesAdded(Array.from(e.target.files));
@@ -647,17 +756,17 @@ export default function ButtonPrinter() {
             />
           </div>
 
-          {/* Step 2: Settings */}
+          {/* Step 2: Button Size */}
           <div className="panel-section glass-panel step-panel">
             <div className="step-header">
               <span className="step-number">2</span>
-              <h2 className="panel-title">Print Settings</h2>
+              <h2 className="panel-title">Button Size</h2>
             </div>
-            
+
             <div className="settings-group">
               <label className="settings-label">
-                <strong>Button Cut Size (Inches)</strong>
-                <select 
+                <strong>Button Size (Inches)</strong>
+                <select
                   className="settings-input"
                   value={isCustomSize ? "custom" : buttonSize.toString()}
                   onChange={(e) => {
@@ -665,85 +774,244 @@ export default function ButtonPrinter() {
                       setIsCustomSize(true);
                     } else {
                       setIsCustomSize(false);
-                      setButtonSize(Number(e.target.value));
+                      setSize(Number(e.target.value));
                     }
                   }}
                 >
-                  <option value="1">1"</option>
-                  <option value="1.25">1.25" (Most Common)</option>
-                  <option value="1.5">1.5"</option>
-                  <option value="2.25">2.25"</option>
-                  <option value="3">3"</option>
+                  {BUTTON_PRESETS.map(size => (
+                    <option key={size} value={size.toString()}>
+                      {size}"{size === 1.25 ? ' (Most Common)' : ''}
+                    </option>
+                  ))}
                   <option value="custom">Custom Size...</option>
                 </select>
 
                 {isCustomSize && (
-                  <input 
-                    type="number" 
-                    className="settings-input" 
-                    style={{ marginTop: '0.5rem' }}
-                    value={buttonSize} 
-                    onChange={(e) => setButtonSize(Number(e.target.value) || 1)}
+                  <input
+                    type="number"
+                    className="settings-input"
+                    value={buttonSize}
+                    onChange={(e) => setSize(Number(e.target.value) || 1)}
                     step="0.25"
                     min="0.5"
                     placeholder="Enter custom size"
                   />
                 )}
+                <span className="settings-hint">The size of the front face of the finished button.</span>
               </label>
 
               <label className="settings-label">
+                <strong>Cut Diameter (Inches)</strong>
+                <input
+                  type="number"
+                  className="settings-input"
+                  value={cutSize}
+                  onChange={(e) => {
+                    const size = parseFloat(e.target.value);
+                    if (size > 0) setCutSize(size);
+                  }}
+                  step="0.001"
+                  min={buttonSize}
+                />
+                {cutSize <= buttonSize ? (
+                  <span className="settings-hint warning">The cut diameter has to be larger than the button size, so there is paper to wrap around the edge.</span>
+                ) : (
+                  <span className="settings-hint">Includes the extra {((cutSize - buttonSize) / 2).toFixed(3)}" that wraps behind the button. Check your machine's cutter or template, because this varies a little by brand.</span>
+                )}
+              </label>
+
+              <div className="template-box">
+                <strong>Design Template</strong>
+                <p>
+                  Send this to whoever is designing. It marks the cut line, the visible front and a safe zone for text,
+                  at {templatePx} × {templatePx} px ({TEMPLATE_DPI} DPI). Hide the template layer before exporting.
+                </p>
+                <div className="template-buttons">
+                  <button type="button" className="secondary-btn" onClick={() => downloadTemplate('png')}>
+                    <Download size={16} /> PNG
+                  </button>
+                  <button type="button" className="secondary-btn" onClick={() => downloadTemplate('svg')}>
+                    <Download size={16} /> SVG
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Step 3: Artwork */}
+          <div className="panel-section glass-panel step-panel">
+            <div className="step-header">
+              <span className="step-number">3</span>
+              <h2 className="panel-title">Artwork</h2>
+            </div>
+
+            <div className="settings-group">
+              <label className="settings-label">
+                <strong>Artwork Sizing{images.length > 0 ? ' (all images)' : ''}</strong>
+                <select
+                  className="settings-input"
+                  value={mixedFit ? 'mixed' : shownFit}
+                  onChange={(e) => applyFitToAll(e.target.value as ArtworkFit)}
+                >
+                  {mixedFit && <option value="mixed" disabled>Mixed (set per image)</option>}
+                  <option value="cut">Full bleed (art wraps the edge)</option>
+                  <option value="face">Front face (art shows completely)</option>
+                </select>
+                <span className="settings-hint">
+                  Use <em>Full bleed</em> for art that runs off the edge, keeping text inside the dashed guide.
+                  Use <em>Front face</em> for art made at the button's front size, like a circle that should show completely.
+                  You can also change this for each image in Step 1.
+                </span>
+              </label>
+
+              {anyFaceFit && (
+                <label className="settings-label">
+                  <strong>Wrap-Around Edge (Front face art)</strong>
+                  <select
+                    className="settings-input"
+                    value={wrapFill}
+                    onChange={(e) => setWrapFill(e.target.value as WrapFill)}
+                  >
+                    <option value="white">White</option>
+                    <option value="color">Solid colour</option>
+                    <option value="extend">Extend the artwork's edge</option>
+                  </select>
+                  {wrapFill === 'color' && (
+                    <div className="color-row">
+                      <input
+                        type="color"
+                        value={wrapColor}
+                        onChange={(e) => setWrapColor(e.target.value)}
+                        aria-label="Wrap-around colour"
+                      />
+                      <span className="settings-hint">{wrapColor.toUpperCase()}</span>
+                    </div>
+                  )}
+                  <span className="settings-hint">
+                    {wrapFill === 'extend'
+                      ? 'Stretches the colours at the edge of the design outwards, so a border colour continues around the side.'
+                      : 'Fills the part that wraps behind the button.'}
+                  </span>
+                </label>
+              )}
+
+              <label className="settings-label">
+                <strong>Copies{images.length > 0 ? ' (all images)' : ' per Image'}</strong>
+                <input
+                  type="number"
+                  className="settings-input"
+                  value={defaultCopies}
+                  onChange={(e) => applyCopiesToAll(clampCopies(e.target.value))}
+                  min={1}
+                  max={MAX_COPIES}
+                />
+                {mixedCopies && (
+                  <span className="settings-hint">Images have different copy counts. Changing this sets them all.</span>
+                )}
+              </label>
+
+              <label className="fix-toggle">
+                <input
+                  type="checkbox"
+                  checked={printBleed}
+                  onChange={(e) => setPrintBleed(e.target.checked)}
+                />
+                <div className="fix-info">
+                  <strong>Add Print Bleed</strong>
+                  <p>Adds a 1/8" border past the cut line by stretching the picture's edge, so a slightly off cut doesn't leave a white edge. Your crop stays the same.</p>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          {/* Step 4: Sheet */}
+          <div className="panel-section glass-panel step-panel">
+            <div className="step-header">
+              <span className="step-number">4</span>
+              <h2 className="panel-title">Sheet</h2>
+            </div>
+
+            <div className="settings-group">
+              <label className="settings-label">
                 <strong>Paper Size</strong>
-                <select 
+                <select
                   className="settings-input"
                   value={paperSize}
-                  onChange={(e) => setPaperSize(e.target.value as keyof typeof PAPER_SIZES)}
+                  onChange={(e) => setPaperSize(e.target.value as PaperSize)}
                 >
                   {Object.entries(PAPER_SIZES).map(([key, data]) => (
                     <option key={key} value={key}>{data.name}</option>
                   ))}
                 </select>
               </label>
-              
-              <label className="settings-label">
-                <strong>Copies per Image</strong>
-                <input 
-                  type="number" 
-                  className="settings-input" 
-                  value={copies} 
-                  onChange={(e) => setCopies(Math.max(1, Number(e.target.value) || 1))}
-                  min="1"
-                  max="100"
-                />
-              </label>
-              
+
               <label className="fix-toggle">
-                <input 
-                  type="checkbox" 
-                  checked={printBleed}
-                  onChange={(e) => setPrintBleed(e.target.checked)}
+                <input
+                  type="checkbox"
+                  checked={tightPacking}
+                  onChange={(e) => setTightPacking(e.target.checked)}
                 />
                 <div className="fix-info">
-                  <strong>Add Print Bleed</strong>
-                  <p>Prints the image slightly larger than the cutline, giving you a margin of error when cutting.</p>
+                  <strong>Tight Packing</strong>
+                  <p>
+                    Staggers the rows like a honeycomb to fit more buttons per sheet. Pictures are trimmed to their circles so neighbours don't overlap.
+                    {tightPacking && !layout.staggered && ' It doesn\'t fit more at this size, so a normal grid is used.'}
+                  </p>
                 </div>
               </label>
 
               <label className="fix-toggle">
-                <input 
-                  type="checkbox" 
+                <input
+                  type="checkbox"
                   checked={showOutline}
                   onChange={(e) => setShowOutline(e.target.checked)}
                 />
                 <div className="fix-info">
-                  <strong>Print Cutline (Circle Outline)</strong>
-                  <p>Draws a black and white circle on top of the images to show where to cut.</p>
+                  <strong>Print Cut Line</strong>
+                  <p>Draws a black and white circle at the cut diameter to show exactly where to cut or punch.</p>
+                </div>
+              </label>
+
+              <label className="fix-toggle">
+                <input
+                  type="checkbox"
+                  checked={scaleCheck}
+                  onChange={(e) => setScaleCheck(e.target.checked)}
+                />
+                <div className="fix-info">
+                  <strong>Print Scale Check</strong>
+                  <p>Adds a small 1-inch ruler at the bottom of each sheet. Measure it to make sure the printer didn't shrink the page.</p>
+                </div>
+              </label>
+
+              <label className="fix-toggle">
+                <input
+                  type="checkbox"
+                  checked={showFaceGuide}
+                  onChange={(e) => setShowFaceGuide(e.target.checked)}
+                />
+                <div className="fix-info">
+                  <strong>Show Front-Face Guide</strong>
+                  <p>Draws a dashed pink circle in the live preview showing what will be visible on the front. It is never printed.</p>
                 </div>
               </label>
             </div>
           </div>
 
-          <button 
-            className="generate-btn" 
+          <div className="print-summary glass-panel">
+            <div className="summary-stats">
+              <div><strong>{perSheet}</strong><span>per sheet</span></div>
+              <div><strong>{totalButtons}</strong><span>buttons</span></div>
+              <div><strong>{sheetCount}</strong><span>{sheetCount === 1 ? 'sheet' : 'sheets'}</span></div>
+            </div>
+            <p className="summary-note">
+              <AlertTriangle size={14} />
+              <span>Print at <strong>100% / Actual size</strong>. "Fit to page" shrinks the buttons so they won't fit the shells.</span>
+            </p>
+          </div>
+
+          <button
+            className="generate-btn"
             onClick={downloadPDF}
             disabled={images.length === 0 || isGeneratingDownload || isPreviewGenerating}
           >

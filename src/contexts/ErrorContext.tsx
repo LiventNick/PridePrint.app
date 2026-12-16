@@ -1,11 +1,6 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { AlertCircle, X } from 'lucide-react';
-
-interface ErrorContextType {
-  showError: (message: string) => void;
-}
-
-const ErrorContext = createContext<ErrorContextType | undefined>(undefined);
+import { ErrorContext } from './useError';
 
 export function ErrorProvider({ children }: { children: ReactNode }) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -47,12 +42,4 @@ export function ErrorProvider({ children }: { children: ReactNode }) {
       )}
     </ErrorContext.Provider>
   );
-}
-
-export function useError() {
-  const context = useContext(ErrorContext);
-  if (context === undefined) {
-    throw new Error('useError must be used within an ErrorProvider');
-  }
-  return context;
 }

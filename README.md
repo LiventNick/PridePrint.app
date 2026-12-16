@@ -14,14 +14,18 @@ A client-side suite of PDF tools designed specifically for print shop workflows.
 ### 1. Poster Optimizer
 A dedicated tool to prepare Canva "PDF Print" exports for regular office printers.
 - **1-up (Standard):** Scales the poster down slightly to ensure the printer's natural margins do not cut off the artwork.
-- **2-up (Side-by-Side):** Perfectly places two posters next to each other on a single landscape sheet of letter paper.
+- **2-up (Side-by-Side):** Places two posters next to each other on a single landscape sheet.
+- **Paper Sizes:** Letter, Legal or A4.
 - **Advanced Rasterization:** Bypasses vector rendering glitches (such as white hairlines between Canva shapes) by completely flattening the PDF at ~300 DPI prior to scaling.
 
 ### 2. Button Printer
-A tool designed to generate print-ready sheets for physical button makers. 
-- **Intelligent Centering:** Automatically center-crops uploaded photos (regardless of their dimensions) into perfect squares to prevent stretching.
-- **High-Visibility Punch Guides:** Automatically draws a unique, dual-stroke (black and white) circular cut line around every button so you can perfectly align your graphic punch regardless of the photo's background color.
-- **Dynamic Packing:** Automatically calculates maximum rows and columns to perfectly pack buttons onto your chosen paper size (Letter, A4, or Legal).
+A tool designed to generate print-ready sheets for physical button makers.
+- **True Cut Size:** Separates the button's visible front from the larger cut circle that wraps around the edge, with typical cut sizes filled in for each button size (and editable for your machine).
+- **Full Bleed or Front Face Artwork:** Per image, art can fill the whole cut circle, or fit the visible front so a design shows completely. The wrap-around edge can be white, a solid colour, or an extension of the artwork's own edge.
+- **Design Template:** Download a PNG/SVG template (300 DPI) marking the cut line, visible front and text safe zone, to hand to whoever is designing.
+- **High-Visibility Cut Guides:** A dual-stroke (black and white) circle at the cut diameter, visible on any background. The live preview also shows a dashed front-face guide that is never printed.
+- **Packing:** Automatically fits as many buttons as possible on Letter, A4 or Legal, with optional staggered (honeycomb) rows to fit more. Shows buttons per sheet and total sheets.
+- **Copies per Image**, a **print scale check** ruler on every sheet, cropping, image URLs, and paste from clipboard (Ctrl+V).
 
 ## Tech Stack
 - **Framework:** React + Vite
